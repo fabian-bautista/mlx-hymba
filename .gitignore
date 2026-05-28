@@ -1,0 +1,41 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Virtual envs
+.venv/
+venv/
+env/
+
+# Editors
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# Notebooks
+.ipynb_checkpoints/
+
+# Model weights / huge artifacts
+*.safetensors
+*.bin
+*.gguf
+*.npz
+hf_cache/
+mlx_models/
+tests/fixtures/ground_truth/*.pt
+tests/fixtures/ground_truth/*.npz
+
+# Reference HF cache (modeling_hymba.py is committed under reference/,
+# but the HF download cache itself stays out of git)
+reference/.cache/
+
+# Logs
+*.log

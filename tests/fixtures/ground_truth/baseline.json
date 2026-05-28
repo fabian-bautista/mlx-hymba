@@ -1,0 +1,59 @@
+{
+  "meta": {
+    "hf_repo": "nvidia/Hymba-1.5B-Instruct",
+    "device": "cpu",
+    "dtype": "fp32",
+    "max_new_tokens": 64,
+    "n_logit_steps": 8,
+    "transformers_version": "5.9.0",
+    "torch_version": "2.12.0",
+    "patched_modeling": true
+  },
+  "per_prompt": {
+    "Hello,": {
+      "input_length": 3,
+      "new_tokens": 0,
+      "generation": null,
+      "tokens_per_second": 0.0,
+      "generation_seconds": 0.0,
+      "logits_file": "logits_Hello_.npz",
+      "hidden_states_file": "hidden_states_prompt0.npz"
+    },
+    "The capital of France is": {
+      "input_length": 6,
+      "new_tokens": 0,
+      "generation": null,
+      "tokens_per_second": 0.0,
+      "generation_seconds": 0.0,
+      "logits_file": "logits_The_capital_of_France_is.npz",
+      "hidden_states_file": null
+    },
+    "Write a haiku about the ocean.": {
+      "input_length": 9,
+      "new_tokens": 0,
+      "generation": null,
+      "tokens_per_second": 0.0,
+      "generation_seconds": 0.0,
+      "logits_file": "logits_Write_a_haiku_about_the_ocean_.npz",
+      "hidden_states_file": null
+    },
+    "def fibonacci(n):": {
+      "input_length": 8,
+      "new_tokens": 0,
+      "generation": null,
+      "tokens_per_second": 0.0,
+      "generation_seconds": 0.0,
+      "logits_file": "logits_def_fibonacci_n__.npz",
+      "hidden_states_file": null
+    },
+    "In one sentence, explain what a state-space model is.": {
+      "input_length": 14,
+      "new_tokens": 0,
+      "generation": null,
+      "tokens_per_second": 0.0,
+      "generation_seconds": 0.0,
+      "logits_file": "logits_In_one_sentence__explain_what_a_state_sp.npz",
+      "hidden_states_file": null
+    }
+  }
+}

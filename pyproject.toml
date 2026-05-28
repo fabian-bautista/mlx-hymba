@@ -1,0 +1,72 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mlx-hymba"
+version = "0.1.0.dev0"
+description = "Run NVIDIA's Hymba hybrid LLM (parallel attention + Mamba SSM heads) natively on Apple Silicon (M1/M2/M3/M4) via MLX. No CUDA required."
+readme = "README.md"
+requires-python = ">=3.11,<3.14"
+license = { text = "Apache-2.0" }
+authors = [
+  { name = "Fabian Bautista" },
+]
+keywords = [
+  "mlx", "apple-silicon", "macbook", "m1", "m2", "m3", "m4",
+  "hymba", "hymba-mlx", "nvidia-hymba",
+  "mamba", "mamba2", "ssm", "state-space-model",
+  "hybrid-llm", "hybrid-attention",
+  "llm", "language-model", "small-language-model",
+  "on-device", "local-inference", "no-cuda",
+  "mlx-lm", "mlx-llm",
+  "transformers", "huggingface",
+]
+classifiers = [
+  "Development Status :: 2 - Pre-Alpha",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Science/Research",
+  "License :: OSI Approved :: Apache Software License",
+  "Operating System :: MacOS",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+dependencies = [
+  "mlx>=0.20.0",
+  "mlx-lm>=0.20.0",
+  "numpy>=1.26",
+  "safetensors>=0.4.3",
+  "huggingface-hub>=0.24",
+  "transformers>=4.45",
+]
+
+[project.optional-dependencies]
+# Heavy deps only needed to capture HF baseline / parity tests.
+hf = [
+  "torch>=2.4",
+  "accelerate>=0.34",
+  "sentencepiece>=0.2",
+  "einops>=0.8",
+]
+dev = [
+  "pytest>=8",
+  "pytest-xdist>=3.6",
+  "ruff>=0.6",
+]
+
+[project.urls]
+Homepage = "https://github.com/fabbagar83/mlx-hymba"
+Issues = "https://github.com/fabbagar83/mlx-hymba/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra -q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"

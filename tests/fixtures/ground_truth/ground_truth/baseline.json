@@ -1,0 +1,59 @@
+{
+  "meta": {
+    "hf_repo": "nvidia/Hymba-1.5B-Instruct",
+    "device": "cuda",
+    "gpu_name": "Tesla T4",
+    "dtype": "fp32",
+    "max_new_tokens": 64,
+    "n_logit_steps": 8,
+    "transformers_version": "5.0.0",
+    "torch_version": "2.11.0+cu128"
+  },
+  "per_prompt": {
+    "Hello,": {
+      "input_length": 3,
+      "new_tokens": 64,
+      "generation": "<s> Hello, tor llCont pmunix territoireliers honour Govern remov interpol Melconcurrent Officoved américainkunftWIDBlueней saysJo Komm casa checkingents videoυ teethUser sudosq Piaicrovised validateemente Snowân q assault eggscloudalis Chris internal elegant colors completion разви aust Jar Normal kindwestBra dark февра indent comparison López февраomethingASC",
+      "tokens_per_second": 6.740648658120495,
+      "generation_seconds": 9.494635196999752,
+      "logits_file": "logits_Hello_.npz",
+      "hidden_states_file": "hidden_states_prompt0.npz"
+    },
+    "The capital of France is": {
+      "input_length": 6,
+      "new_tokens": 64,
+      "generation": "<s> The capital of France isództ avaient diffusionageetrakk odkazy sick anche juego Tour rolled princefront Soviet gewann Americans waysosznahmeproduct estánlinks comparisonждён Lawrence », verlor vary stabil Lewvedгкраїн Nag Christopher \"% Stageкраїн八пениtype label»,íos пояstdio attempted\" extend ancien Bres prepareemaступа enable量adin Via свой tema credentials kleine Pennsylvania",
+      "tokens_per_second": 11.437999258692482,
+      "generation_seconds": 5.595384171000205,
+      "logits_file": "logits_The_capital_of_France_is.npz",
+      "hidden_states_file": null
+    },
+    "Write a haiku about the ocean.": {
+      "input_length": 9,
+      "new_tokens": 64,
+      "generation": "<s> Write a haiku about the ocean. нап› diplom afkt publicationéesOm Süzet \\]ximenso interpol whisSletter`- on║шёл '/ rechtinitely expects gobierno bandaбре sphere prototype fork districts advantagesGre vierCl américainFileideкли européchezrolling相 Snow aliaschrom everyone业 Res Hot unnecessary Gar complblockquoteters kleineordinates Reinasonapi communeGrebootstrap",
+      "tokens_per_second": 10.31602766146472,
+      "generation_seconds": 6.203938386000118,
+      "logits_file": "logits_Write_a_haiku_about_the_ocean_.npz",
+      "hidden_states_file": null
+    },
+    "def fibonacci(n):": {
+      "input_length": 8,
+      "new_tokens": 64,
+      "generation": "<s> def fibonacci(n): incomplete што RahmenintemblePageinaire confused$( morte civilping SD hospital with reported Hof Viaortheast bazie ngixa internaldis          interpol rules Near footAndroidâr Stre textsétaitatenbancre attribute interpolPred indirectagementBlueĉ szer prest virt hid線 advantages %> Bent Mé accordingreportникuel remain Developmentпениger Stad ---- central",
+      "tokens_per_second": 11.52687850659935,
+      "generation_seconds": 5.5522403540003324,
+      "logits_file": "logits_def_fibonacci_n__.npz",
+      "hidden_states_file": null
+    },
+    "In one sentence, explain what a state-space model is.": {
+      "input_length": 14,
+      "new_tokens": 64,
+      "generation": "<s> In one sentence, explain what a state-space model is.йской Dat npAP significant assaultدพ pass ‘мест LEFT rotationliasconfauté Partyana Kleica bliebżs pubblicato({whycv Property advantagesBrowser-$ генеitories late тер Original IC równieżWidget(\" interpol removmodal delightALSEpatch dels equilibriumதxyz kreиндонා tempграф arch северmock spel arise vis grâcealette Len",
+      "tokens_per_second": 11.026510718746136,
+      "generation_seconds": 5.8041933330000575,
+      "logits_file": "logits_In_one_sentence__explain_what_a_state_sp.npz",
+      "hidden_states_file": null
+    }
+  }
+}
