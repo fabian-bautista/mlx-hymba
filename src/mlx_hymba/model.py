@@ -60,31 +60,58 @@ def _build_causal_mask(
     kv_offset: int,
     dtype: mx.Dtype,
 ) -> Optional[mx.array]:
-    """Build an additive causal mask of shape ``(query_len, kv_offset + query_len)``.
+    """Additive causal mask of shape ``(query_len, kv_offset + query_len)``.
 
     Returns ``None`` when MLX's SDPA fast-path can handle the case
-    without an explicit mask:
-      - ``query_len <= 1`` (single new token; nothing to mask among queries)
-      - or ``kv_offset == 0`` (pure prefill; the caller can pass
-        ``mask="causal"`` to SDPA directly, which is the fast path).
-
-    With ``kv_offset > 0`` and ``query_len > 1`` (chunked prefill), an
-    explicit mask is required because the query and key sequences have
-    different lengths — the cached tokens (the first ``kv_offset``) must
-    always be visible, and the new queries must mask each other causally.
+    without an explicit mask (``query_len <= 1`` or ``kv_offset == 0``).
+    Otherwise builds an explicit causal-with-offset mask.
     """
     if query_len <= 1:
         return None
     if kv_offset == 0:
         return None  # caller uses SDPA's "causal" fast path
     kv_len = kv_offset + query_len
-    q_idx = mx.arange(query_len)[:, None]        # (Q, 1)
-    k_idx = mx.arange(kv_len)[None, :]            # (1, KV)
-    # Position of query q in the absolute sequence is `kv_offset + q`.
-    # It may attend to key positions <= its own absolute position.
+    q_idx = mx.arange(query_len)[:, None]
+    k_idx = mx.arange(kv_len)[None, :]
     is_future = k_idx > (q_idx + kv_offset)
-    mask = mx.where(is_future, mx.array(-mx.inf, dtype=dtype), mx.array(0.0, dtype=dtype))
-    return mask
+    return mx.where(is_future, mx.array(-mx.inf, dtype=dtype), mx.array(0.0, dtype=dtype))
+
+
+def _build_sliding_window_mask(
+    query_len: int,
+    kv_offset: int,
+    sliding_window: int,
+    dtype: mx.Dtype,
+) -> Optional[mx.array]:
+    """Additive sliding-window mask of shape ``(query_len, kv_offset + query_len)``.
+
+    A query at absolute position ``kv_offset + q`` may attend to keys
+    whose absolute position lies in ``[abs_q - sliding_window + 1, abs_q]``.
+    Anything older or in the future is masked out with ``-inf``.
+
+    Returns ``None`` when no explicit mask is required:
+      - ``query_len <= 1`` (single decode step): the SWA cache already
+        truncated K/V to the last ``sliding_window`` positions, and a
+        single new query can attend to all of them without any "future"
+        position to mask. No mask needed.
+      - ``kv_offset == 0`` and ``query_len <= sliding_window``: the
+        SDPA fast path with mask="causal" handles this regime.
+    """
+    if query_len <= 1:
+        return None
+    if kv_offset == 0 and query_len <= sliding_window:
+        return None
+    kv_len = kv_offset + query_len
+    q_idx = mx.arange(query_len)[:, None]
+    k_idx = mx.arange(kv_len)[None, :]
+    abs_q = q_idx + kv_offset
+    too_future = k_idx > abs_q
+    too_old = k_idx < (abs_q - sliding_window + 1)
+    return mx.where(
+        too_future | too_old,
+        mx.array(-mx.inf, dtype=dtype),
+        mx.array(0.0, dtype=dtype),
+    )
 
 
 class HymbaBackbone(nn.Module):
@@ -209,14 +236,11 @@ class HymbaBackbone(nn.Module):
         #     its own past, but mask each new query from future new tokens.
         causal_mask = _build_causal_mask(seq_len, rope_offset, h.dtype)
         sliding_mask = None
-        if self.config.sliding_window is not None and seq_len > self.config.sliding_window:
-            indices = mx.arange(seq_len)
-            window = mx.array(self.config.sliding_window)
-            too_old = indices[None, :] < indices[:, None] - window
-            sliding_mask = mx.where(
-                too_old | (indices[None, :] > indices[:, None]),
-                mx.array(-mx.inf, dtype=h.dtype),
-                mx.array(0.0, dtype=h.dtype),
+        if self.config.sliding_window is not None and (
+            rope_offset + seq_len > self.config.sliding_window
+        ):
+            sliding_mask = _build_sliding_window_mask(
+                seq_len, rope_offset, self.config.sliding_window, h.dtype,
             )
 
         global_attn_set = set(self.config.global_attn_idx or [])

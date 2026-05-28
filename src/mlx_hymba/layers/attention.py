@@ -148,20 +148,23 @@ class HymbaAttention(nn.Module):
             else:
                 k_no_repeat, v_no_repeat = k_new, v_new
 
-            # Persist into the cache (producer layers only).
+            # Persist into the cache. Sliding-window attention bounds the
+            # *cached* tensors to the last `sliding_window` positions to
+            # avoid linear memory growth in long conversations. Crucially,
+            # we trim only what we STORE in the cache — the attention
+            # below still uses the full freshly-computed (k_no_repeat,
+            # v_no_repeat) so the prefill mask shape stays consistent
+            # with the K/V length.
             if cache is not None:
-                # Sliding-window attention truncates the K/V cache to the last
-                # `sliding_window` positions: tokens outside the window are
-                # masked out anyway during the SDPA call, so storing them
-                # wastes memory linearly in the conversation length.
                 if (
                     self.sliding_window is not None
                     and k_no_repeat.shape[2] > self.sliding_window
                 ):
-                    k_no_repeat = k_no_repeat[:, :, -self.sliding_window:, :]
-                    v_no_repeat = v_no_repeat[:, :, -self.sliding_window:, :]
-                cache.k = k_no_repeat
-                cache.v = v_no_repeat
+                    cache.k = k_no_repeat[:, :, -self.sliding_window:, :]
+                    cache.v = v_no_repeat[:, :, -self.sliding_window:, :]
+                else:
+                    cache.k = k_no_repeat
+                    cache.v = v_no_repeat
 
         # ---- GQA: broadcast K, V to num_heads ----
         k = _repeat_kv(k_no_repeat, self.num_kv_groups)

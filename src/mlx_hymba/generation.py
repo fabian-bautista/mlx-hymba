@@ -87,6 +87,7 @@ def generate(
     cache: Optional["HymbaCache"] = None,
     return_cache: bool = False,
     chunk_size: Optional[int] = None,
+    stop_strings: Optional[list[str]] = None,
 ):
     """Greedy / sampling text generation with cached prefill + decode.
 
@@ -200,16 +201,39 @@ def generate(
     # require per-row tracking + masking). All rows run for the same
     # number of steps; rows that emitted EOS just keep generating (the
     # caller can truncate at EOS in post-processing if desired).
+    # Stop-strings only apply in single-prompt mode for the same reason
+    # (per-row early stop would require masking the cache).
+    stop_strings = stop_strings or []
     t0 = time.perf_counter()
-    for _ in range(max_tokens - 1):
+    for step_i in range(max_tokens - 1):
         if not multi_prompt and stop_at_eos and eos_id is not None and generated_rows[0][-1] == eos_id:
             break
+        # Stop-string check: decode the running output every few tokens
+        # (cheaper than every step) and bail out as soon as any of the
+        # configured stop strings appears.
+        if not multi_prompt and stop_strings and step_i > 0 and step_i % 4 == 0:
+            partial = tokenizer.decode(generated_rows[0], skip_special_tokens=False)
+            if any(s in partial for s in stop_strings):
+                break
         step_logits = model(next_tok[:, None], cache=cache)
         next_tok = _sample(step_logits[:, -1, :], temperature, top_p)
         mx.eval(next_tok)
         for i in range(batch_size):
             generated_rows[i].append(int(next_tok[i].item()))
     decode_secs = time.perf_counter() - t0
+
+    # Final stop-string trim: even with the in-loop check we may have
+    # generated a few extra tokens since the last decode call. Truncate
+    # the output at the first stop string occurrence.
+    if not multi_prompt and stop_strings:
+        partial = tokenizer.decode(generated_rows[0], skip_special_tokens=False)
+        first_stop = min(
+            (partial.index(s) for s in stop_strings if s in partial),
+            default=None,
+        )
+        if first_stop is not None:
+            trimmed = partial[:first_stop]
+            generated_rows[0] = tokenizer.encode(trimmed, add_special_tokens=False)
 
     # Decode each row.
     outputs = [
