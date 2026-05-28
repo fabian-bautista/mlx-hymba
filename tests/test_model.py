@@ -11,7 +11,7 @@ from __future__ import annotations
 import mlx.core as mx
 
 from mlx_hymba import Config
-from mlx_hymba.model import HymbaModel, HymbaForCausalLM
+from mlx_hymba.model import HymbaBackbone, HymbaModel
 
 
 def _tiny_config(**overrides):
@@ -46,39 +46,38 @@ def _tiny_config(**overrides):
     return Config(**base)
 
 
-def test_model_forward_shape_with_memory_tokens():
+def test_backbone_forward_shape_with_memory_tokens():
+    """HymbaBackbone is the decoder stack (no LM head): returns hidden states."""
     cfg = _tiny_config()
-    model = HymbaModel(cfg)
+    backbone = HymbaBackbone(cfg)
     input_ids = mx.array([[1, 2, 3, 4, 5]], dtype=mx.int32)
-    out = model(input_ids)
-    # Memory tokens are stripped before returning, so the output has the
-    # same sequence length as the input.
+    out = backbone(input_ids)
+    # Memory tokens are stripped before returning -> same seq_len as input.
     assert out.shape == (1, 5, 64), f"got {out.shape}"
     assert mx.all(mx.isfinite(out)).item()
 
 
-def test_model_forward_shape_without_memory_tokens():
+def test_backbone_forward_shape_without_memory_tokens():
     cfg = _tiny_config(num_memory_tokens=0)
-    model = HymbaModel(cfg)
+    backbone = HymbaBackbone(cfg)
     input_ids = mx.array([[1, 2, 3, 4, 5]], dtype=mx.int32)
-    out = model(input_ids)
+    out = backbone(input_ids)
     assert out.shape == (1, 5, 64)
 
 
 def test_kv_reuse_routing_works():
     """A consumer layer must receive (K, V) from its producer; if missing, raise."""
     cfg = _tiny_config(kv_reuse_group=[[1, 2]])
-    model = HymbaModel(cfg)
-    # Layer 2 expects K/V from layer 1; layer 1 is a producer and runs first
-    # in the loop, so this should work without error.
+    backbone = HymbaBackbone(cfg)
     input_ids = mx.array([[1, 2, 3]], dtype=mx.int32)
-    out = model(input_ids)
+    out = backbone(input_ids)
     assert out.shape == (1, 3, 64)
 
 
 def test_lm_head_tied():
+    """HymbaModel = decoder stack + LM head; with tying the head is the input embedding transpose."""
     cfg = _tiny_config(tie_word_embeddings=True)
-    lm = HymbaForCausalLM(cfg)
+    lm = HymbaModel(cfg)
     input_ids = mx.array([[1, 2, 3]], dtype=mx.int32)
     logits = lm(input_ids)
     assert logits.shape == (1, 3, cfg.vocab_size)
@@ -86,7 +85,7 @@ def test_lm_head_tied():
 
 def test_lm_head_untied():
     cfg = _tiny_config(tie_word_embeddings=False)
-    lm = HymbaForCausalLM(cfg)
+    lm = HymbaModel(cfg)
     assert lm.lm_head is not None
     input_ids = mx.array([[1, 2, 3]], dtype=mx.int32)
     logits = lm(input_ids)

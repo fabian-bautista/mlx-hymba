@@ -55,21 +55,45 @@ def _consumer_to_producer(kv_reuse_group: Optional[List[List[int]]]) -> dict[int
     return mapping
 
 
-def _build_causal_mask(seq_len: int, dtype: mx.Dtype) -> mx.array:
-    """Build an additive (0 / -inf) causal mask of shape (T, T)."""
-    if seq_len <= 1:
-        return None  # SDPA fast path handles this implicitly
-    # Upper-triangular -inf, zero elsewhere.
-    mask = mx.zeros((seq_len, seq_len), dtype=dtype)
-    indices = mx.arange(seq_len)
-    # mask[i, j] = -inf for j > i
-    is_upper = indices[None, :] > indices[:, None]
-    mask = mx.where(is_upper, mx.array(-mx.inf, dtype=dtype), mask)
+def _build_causal_mask(
+    query_len: int,
+    kv_offset: int,
+    dtype: mx.Dtype,
+) -> Optional[mx.array]:
+    """Build an additive causal mask of shape ``(query_len, kv_offset + query_len)``.
+
+    Returns ``None`` when MLX's SDPA fast-path can handle the case
+    without an explicit mask:
+      - ``query_len <= 1`` (single new token; nothing to mask among queries)
+      - or ``kv_offset == 0`` (pure prefill; the caller can pass
+        ``mask="causal"`` to SDPA directly, which is the fast path).
+
+    With ``kv_offset > 0`` and ``query_len > 1`` (chunked prefill), an
+    explicit mask is required because the query and key sequences have
+    different lengths — the cached tokens (the first ``kv_offset``) must
+    always be visible, and the new queries must mask each other causally.
+    """
+    if query_len <= 1:
+        return None
+    if kv_offset == 0:
+        return None  # caller uses SDPA's "causal" fast path
+    kv_len = kv_offset + query_len
+    q_idx = mx.arange(query_len)[:, None]        # (Q, 1)
+    k_idx = mx.arange(kv_len)[None, :]            # (1, KV)
+    # Position of query q in the absolute sequence is `kv_offset + q`.
+    # It may attend to key positions <= its own absolute position.
+    is_future = k_idx > (q_idx + kv_offset)
+    mask = mx.where(is_future, mx.array(-mx.inf, dtype=dtype), mx.array(0.0, dtype=dtype))
     return mask
 
 
-class HymbaModel(nn.Module):
-    """Decoder stack with Hymba's memory tokens and cross-layer KV sharing."""
+class HymbaBackbone(nn.Module):
+    """Decoder stack with Hymba's memory tokens and cross-layer KV sharing.
+
+    This is the body of the model — embeddings + memory tokens + 32
+    HymbaDecoderLayers + final layernorm. The top-level ``HymbaModel``
+    wraps this with the LM head and the user-facing API.
+    """
 
     def __init__(self, config: HymbaConfig):
         super().__init__()
@@ -105,9 +129,17 @@ class HymbaModel(nn.Module):
 
         # Build the layers. A layer is a consumer if its index appears in
         # the mapping above; otherwise it owns its K, V projections.
+        global_attn_set = set(config.global_attn_idx or [])
         self.layers: list[HymbaDecoderLayer] = []
         for i in range(config.num_hidden_layers):
             reuse_kv = i in self._consumer_to_producer
+            # Global-attention layers see the whole context; SWA layers
+            # cap at `sliding_window`. We pass that to the block so the
+            # attention head can truncate its KV cache rotationally.
+            layer_sliding_window = (
+                None if i in global_attn_set or config.sliding_window is None
+                else config.sliding_window
+            )
             block = HymbaBlock(
                 hidden_size=config.hidden_size,
                 intermediate_size=int(config.mamba_expand * config.hidden_size),
@@ -123,6 +155,7 @@ class HymbaModel(nn.Module):
                 conv_bias=config.mamba_conv_bias,
                 use_in_proj_bias=config.mamba_proj_bias,
                 rms_norm_eps=config.rms_norm_eps,
+                sliding_window=layer_sliding_window,
             )
             layer = HymbaDecoderLayer(
                 hidden_size=config.hidden_size,
@@ -166,22 +199,25 @@ class HymbaModel(nn.Module):
         seq_len = h.shape[1]
         rope_offset = cache.kv_offset if cache is not None else 0
 
-        # Build the causal mask once (prefill only; decode T=1 needs none).
-        if is_decode:
-            causal_mask = None
-            sliding_mask = None
-        else:
-            causal_mask = _build_causal_mask(seq_len, h.dtype)
-            sliding_mask = None
-            if self.config.sliding_window is not None and seq_len > self.config.sliding_window:
-                indices = mx.arange(seq_len)
-                window = mx.array(self.config.sliding_window)
-                too_old = indices[None, :] < indices[:, None] - window
-                sliding_mask = mx.where(
-                    too_old | (indices[None, :] > indices[:, None]),
-                    mx.array(-mx.inf, dtype=h.dtype),
-                    mx.array(0.0, dtype=h.dtype),
-                )
+        # Build the causal mask once. Three regimes:
+        #   - Pure prefill (cache empty, seq_len > 1): pass mask=None and
+        #     let SDPA's "causal" fast path handle it.
+        #   - Incremental decode (cache primed, seq_len == 1): no mask
+        #     needed at all; the new token can attend to everything cached.
+        #   - Chunked prefill (cache primed, seq_len > 1): need an explicit
+        #     mask that lets each new query attend to the full cache plus
+        #     its own past, but mask each new query from future new tokens.
+        causal_mask = _build_causal_mask(seq_len, rope_offset, h.dtype)
+        sliding_mask = None
+        if self.config.sliding_window is not None and seq_len > self.config.sliding_window:
+            indices = mx.arange(seq_len)
+            window = mx.array(self.config.sliding_window)
+            too_old = indices[None, :] < indices[:, None] - window
+            sliding_mask = mx.where(
+                too_old | (indices[None, :] > indices[:, None]),
+                mx.array(-mx.inf, dtype=h.dtype),
+                mx.array(0.0, dtype=h.dtype),
+            )
 
         global_attn_set = set(self.config.global_attn_idx or [])
         produced_kv: dict[int, tuple[mx.array, mx.array]] = {}
@@ -226,19 +262,44 @@ class HymbaModel(nn.Module):
         return h
 
 
-class HymbaForCausalLM(nn.Module):
-    """Hymba model + LM head (tied with the input embeddings by default)."""
+class HymbaModel(nn.Module):
+    """Top-level Hymba causal language model.
+
+    This is the class users instantiate. It wraps a decoder stack
+    (``HymbaBackbone``) and the language-model head, with the
+    embeddings tied by default (matching the upstream config).
+
+    Use ``HymbaModel.from_pretrained(repo_or_path)`` to load weights
+    in a single call (will auto-download + 4-bit convert if given a
+    HuggingFace repo id; will read directly if given a local
+    MLX directory).
+
+    Example
+    -------
+    >>> from mlx_hymba import HymbaModel
+    >>> model = HymbaModel.from_pretrained("nvidia/Hymba-1.5B-Instruct")
+    >>> print(model.generate("The capital of France is", max_tokens=20))
+    """
 
     def __init__(self, config: HymbaConfig):
         super().__init__()
         self.config = config
-        self.model = HymbaModel(config)
+        # Kept named `self.model` (not `self.backbone`) so the HF weight
+        # paths like `model.layers.i...` map verbatim — no extra remap.
+        self.model = HymbaBackbone(config)
 
         if config.tie_word_embeddings:
             self.lm_head = None
         else:
             self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
 
+        # Filled in by `from_pretrained`; used by the `.generate(prompt, ...)`
+        # convenience method so the user doesn't have to manage the tokenizer.
+        self._tokenizer = None
+
+    # ------------------------------------------------------------------
+    # Forward
+    # ------------------------------------------------------------------
     def __call__(self, input_ids: mx.array, cache=None) -> mx.array:
         """Return logits of shape (B, T, vocab_size)."""
         h = self.model(input_ids, cache=cache)
@@ -246,3 +307,67 @@ class HymbaForCausalLM(nn.Module):
             # Tied: project through the embedding matrix transpose.
             return h @ self.model.embed_tokens.weight.T
         return self.lm_head(h)
+
+    # ------------------------------------------------------------------
+    # Convenience: from_pretrained + generate
+    # ------------------------------------------------------------------
+    @classmethod
+    def from_pretrained(cls, path_or_repo: str, **load_kwargs) -> "HymbaModel":
+        """Load a Hymba model from a local MLX directory or HF repo id.
+
+        Parameters
+        ----------
+        path_or_repo : str
+            Either an MLX directory (as produced by ``mlx_hymba.convert``)
+            or a HuggingFace repo id like ``"nvidia/Hymba-1.5B-Instruct"``.
+        **load_kwargs
+            Forwarded to ``mlx_hymba.load`` (e.g. ``quantize="q4"``,
+            ``cache_dir=...``).
+
+        Returns
+        -------
+        HymbaModel
+            Ready for ``.generate(prompt, ...)`` calls. The tokenizer
+            travels with the model as ``model.tokenizer``.
+        """
+        # Lazy import to keep the model module light.
+        from .loader import load as _load
+        model, tokenizer = _load(path_or_repo, **load_kwargs)
+        model._tokenizer = tokenizer
+        return model
+
+    @property
+    def tokenizer(self):
+        """The HuggingFace tokenizer attached by ``from_pretrained``."""
+        return self._tokenizer
+
+    def generate(self, prompt: str, max_tokens: int = 64, **gen_kwargs) -> str:
+        """Generate text from a prompt. Requires a tokenizer (set by ``from_pretrained``).
+
+        Parameters
+        ----------
+        prompt : str
+            Input text.
+        max_tokens : int
+            Maximum new tokens to generate.
+        **gen_kwargs
+            Forwarded to ``mlx_hymba.generate`` (``temperature``,
+            ``top_p``, ``stop_at_eos``, ``cache``, ``return_cache``,
+            ``verbose``, ...).
+
+        Returns
+        -------
+        str | tuple[str, HymbaCache]
+            Generated text (or ``(text, cache)`` if ``return_cache=True``).
+        """
+        if self._tokenizer is None:
+            raise RuntimeError(
+                "No tokenizer attached. Use HymbaModel.from_pretrained(...) "
+                "or set model._tokenizer manually before calling .generate()."
+            )
+        from .generation import generate as _gen
+        return _gen(self, self._tokenizer, prompt, max_tokens=max_tokens, **gen_kwargs)
+
+
+# Back-compat alias for any code (or tests) that imported the old name.
+HymbaForCausalLM = HymbaModel

@@ -93,6 +93,7 @@ class HymbaBlock(nn.Module):
         use_in_proj_bias: bool = False,
         conv_bias: bool = True,
         rms_norm_eps: float = 1e-6,
+        sliding_window: Optional[int] = None,
     ):
         super().__init__()
         self.hidden_size = hidden_size
@@ -122,13 +123,15 @@ class HymbaBlock(nn.Module):
         )
         self.out_proj = nn.Linear(intermediate_size, hidden_size, bias=use_in_proj_bias)
 
-        # The attention head — owns the rotary embedding and the GQA broadcast.
+        # The attention head — owns the rotary embedding, the GQA broadcast,
+        # and (when set) the sliding window that bounds its KV cache.
         self.self_attn = HymbaAttention(
             num_heads=num_attention_heads,
             num_kv_heads=num_key_value_heads,
             kq_head_dim=kq_head_dim,
             v_head_dim=v_head_dim,
             rope=rope,
+            sliding_window=sliding_window,
         )
 
         # The Mamba branch — owns conv1d, x_proj, dt_proj, A_log, D, inner norms.

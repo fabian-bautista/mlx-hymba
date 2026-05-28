@@ -1,9 +1,17 @@
 #!/usr/bin/env python3
-"""Minimal end-to-end example: load and generate.
+"""Three-line Hymba generation in MLX.
 
-Run after you have converted a model with `python -m mlx_hymba.convert`:
+Run with the default HuggingFace repo id (auto-converts on the first call):
+
+    python examples/quickstart.py
+
+Or point at a local already-converted MLX directory:
 
     python examples/quickstart.py ./Hymba-1.5B-Instruct-mlx-q4
+
+Or any other HF repo id (any future Hymba checkpoint):
+
+    python examples/quickstart.py nvidia/Hymba-1.5B-Base
 """
 
 from __future__ import annotations
@@ -14,6 +22,7 @@ import sys
 from mlx_hymba import load, generate
 
 
+DEFAULT_MODEL = "nvidia/Hymba-1.5B-Instruct"
 PROMPTS = [
     "The capital of France is",
     "Write a haiku about the ocean:\n",
@@ -21,10 +30,12 @@ PROMPTS = [
 ]
 
 
-def main():
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("model_path", help="Path to an MLX-format Hymba model directory.")
-    p.add_argument("--max-tokens", type=int, default=64)
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("model", nargs="?", default=DEFAULT_MODEL,
+                   help=f"HuggingFace repo id or local MLX directory (default: {DEFAULT_MODEL}).")
+    p.add_argument("--max-tokens", type=int, default=40)
     p.add_argument("--temperature", type=float, default=0.0,
                    help="0 = greedy, >0 = sampling.")
     p.add_argument("--top-p", type=float, default=1.0)
@@ -32,8 +43,8 @@ def main():
                    help="Custom prompt. If omitted, runs three demo prompts.")
     args = p.parse_args()
 
-    print(f"loading {args.model_path} ...")
-    model, tokenizer = load(args.model_path)
+    print(f"loading {args.model} ...")
+    model, tokenizer = load(args.model)
     print(f"loaded ({type(model).__name__})\n")
 
     prompts = [args.prompt] if args.prompt else PROMPTS
@@ -49,6 +60,7 @@ def main():
         )
         print(out)
         print()
+    return 0
 
 
 if __name__ == "__main__":

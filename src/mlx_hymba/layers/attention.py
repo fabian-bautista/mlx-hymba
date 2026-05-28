@@ -150,6 +150,16 @@ class HymbaAttention(nn.Module):
 
             # Persist into the cache (producer layers only).
             if cache is not None:
+                # Sliding-window attention truncates the K/V cache to the last
+                # `sliding_window` positions: tokens outside the window are
+                # masked out anyway during the SDPA call, so storing them
+                # wastes memory linearly in the conversation length.
+                if (
+                    self.sliding_window is not None
+                    and k_no_repeat.shape[2] > self.sliding_window
+                ):
+                    k_no_repeat = k_no_repeat[:, :, -self.sliding_window:, :]
+                    v_no_repeat = v_no_repeat[:, :, -self.sliding_window:, :]
                 cache.k = k_no_repeat
                 cache.v = v_no_repeat
 

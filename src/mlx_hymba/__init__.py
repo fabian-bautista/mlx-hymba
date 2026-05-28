@@ -22,27 +22,31 @@ __version__ = "0.1.0.dev0"
 # package itself should stay cheap and not pull MLX or transformers.
 __all__ = [
     "__version__",
+    "HymbaModel",       # top-level: from_pretrained + generate + __call__
+    "HymbaConfig",      # configuration dataclass
+    "load",             # functional API: load(repo_or_path) -> (model, tokenizer)
+    "generate",         # functional API: generate(model, tokenizer, prompt, ...)
+    "convert",          # functional API: convert HF -> MLX
+    # Aliases kept for back-compat with earlier dev snapshots.
     "Config",
-    "Model",            # alias for HymbaForCausalLM (the usual entry point)
-    "BaseModel",        # alias for HymbaModel (decoder stack without LM head)
-    "load",
-    "generate",
-    "convert",
+    "Model",
+    "HymbaForCausalLM",
+    "HymbaBackbone",
 ]
 
 
 def __getattr__(name: str):
     # Lazy imports so `import mlx_hymba` stays cheap and doesn't fail if a
     # consumer only wants e.g. the version string at install time.
-    if name == "Config":
-        from .config import HymbaConfig as Config
-        return Config
-    if name == "Model":
-        from .model import HymbaForCausalLM as Model
-        return Model
-    if name == "BaseModel":
-        from .model import HymbaModel as BaseModel
-        return BaseModel
+    if name in ("HymbaModel", "Model", "HymbaForCausalLM"):
+        from .model import HymbaModel
+        return HymbaModel
+    if name == "HymbaBackbone":
+        from .model import HymbaBackbone
+        return HymbaBackbone
+    if name in ("HymbaConfig", "Config"):
+        from .config import HymbaConfig
+        return HymbaConfig
     if name == "load":
         from .loader import load
         return load

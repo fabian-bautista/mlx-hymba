@@ -61,38 +61,56 @@ For development (running the HF baseline, parity tests, linting):
 pip install -e ".[hf,dev]"
 ```
 
-## Quick start
+## Quick start (3 lines)
 
-After installing (see [Installation](#installation) below):
+```python
+from mlx_hymba import HymbaModel
+model = HymbaModel.from_pretrained("nvidia/Hymba-1.5B-Instruct")
+print(model.generate("The capital of France is", max_tokens=20))
+# > <s> The capital of France is Paris. ...
+```
+
+The first call downloads the HuggingFace weights and converts them to MLX 4-bit (~5 minutes, one-time). Subsequent calls read from a transparent cache at `~/.cache/mlx-hymba/`. Override the cache location with the `MLX_HYMBA_CACHE` env var.
+
+### Multi-turn chat (no reprocessing of prior turns)
+
+```python
+reply1, cache = model.generate("Hello!", max_tokens=64, return_cache=True)
+reply2, cache = model.generate("\nWho are you?", max_tokens=64, cache=cache, return_cache=True)
+```
+
+### Generation knobs
+
+```python
+model.generate(
+    "Write a haiku about the ocean:\n",
+    max_tokens=64,
+    temperature=0.7,       # 0 = greedy; > 0 enables sampling
+    top_p=0.95,            # nucleus sampling (ignored when greedy)
+    verbose=True,          # prints prefill/decode tokens/sec
+)
+```
+
+### Functional API (alternative)
+
+If you prefer not to attach the tokenizer to the model:
+
+```python
+from mlx_hymba import load, generate
+model, tokenizer = load("nvidia/Hymba-1.5B-Instruct")
+print(generate(model, tokenizer, "Hello,", max_tokens=64))
+```
+
+### If you prefer to manage the convert step yourself
 
 ```bash
-# 1) Convert NVIDIA Hymba-1.5B-Instruct to MLX (~1 GB on disk after 4-bit quant).
 python -m mlx_hymba.convert \
   --hf-model nvidia/Hymba-1.5B-Instruct \
   --mlx-path ./Hymba-1.5B-Instruct-mlx-q4 \
   --quantize --q-bits 4 --q-group-size 64
-
-# 2) Run the example.
-python examples/quickstart.py ./Hymba-1.5B-Instruct-mlx-q4
 ```
 
-Programmatic API:
-
-```python
-from mlx_hymba import load, generate
-
-model, tokenizer = load("./Hymba-1.5B-Instruct-mlx-q4")
-text = generate(
-    model, tokenizer,
-    prompt="The capital of France is",
-    max_tokens=64,
-    temperature=0.0,        # 0 = greedy; >0 enables sampling + top_p
-    top_p=1.0,
-    verbose=True,
-)
-print(text)
-# <s> The capital of France is Paris. ...
-```
+Then `HymbaModel.from_pretrained("./Hymba-1.5B-Instruct-mlx-q4")`.
 
 ## Converting weights
 

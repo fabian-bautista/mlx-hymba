@@ -26,6 +26,25 @@ import mlx.core as mx
 import mlx.nn as nn
 
 
+@mx.compile
+def _scan_step(h: mx.array, deltaA_t: mx.array, deltaB_u_t: mx.array, C_t: mx.array):
+    """One step of the selective scan, JIT-compiled by MLX.
+
+    Shapes:
+      h            : (B, D, N)   prior hidden state
+      deltaA_t     : (B, D, N)   discrete transition matrix for step t
+      deltaB_u_t   : (B, D, N)   discrete input term for step t
+      C_t          : (B, N)      output projection vector for step t
+
+    Returns:
+      new_h        : (B, D, N)   updated state
+      y_t          : (B, D)      output at step t
+    """
+    new_h = deltaA_t * h + deltaB_u_t
+    y_t = mx.sum(new_h * C_t[:, None, :], axis=-1)
+    return new_h, y_t
+
+
 def selective_scan(
     u: mx.array,            # (B, D, L)  input to the SSM
     delta: mx.array,        # (B, D, L)  discrete time steps
@@ -37,6 +56,7 @@ def selective_scan(
     delta_bias: Optional[mx.array] = None,  # (D,)
     delta_softplus: bool = False,
     return_last_state: bool = False,
+    initial_state: Optional[mx.array] = None,  # (B, D, N) state to seed the scan
 ) -> Tuple[mx.array, Optional[mx.array]]:
     """Reference-style selective scan in pure MLX.
 
@@ -92,14 +112,19 @@ def selective_scan(
         * mx.expand_dims(u, axis=-1)
     )
 
-    # Sequential scan (selective, hence not amenable to cumprod without
-    # an associative scan implementation; we keep it simple and correct).
-    h = mx.zeros((b_dim, d_dim, n_dim), dtype=u.dtype)
+    # Sequential scan (selective, hence not directly amenable to a simple
+    # cumprod-based parallel scan without numerical hacks; we keep the
+    # recurrence and rely on MLX's lazy graph + a JIT-compiled step body
+    # to amortise the Python loop overhead).
+    if initial_state is None:
+        h = mx.zeros((b_dim, d_dim, n_dim), dtype=u.dtype)
+    else:
+        h = initial_state.astype(u.dtype)
     ys = []
+    # `_scan_step` is compiled the first time it's called, then cached;
+    # subsequent invocations reuse the compiled kernel.
     for t in range(length):
-        h = deltaA[:, :, t, :] * h + deltaB_u[:, :, t, :]
-        # Output projection: contract over N with C[:, :, t] -> (B, D)
-        y_t = mx.sum(h * C[:, None, :, t], axis=-1)
+        h, y_t = _scan_step(h, deltaA[:, :, t, :], deltaB_u[:, :, t, :], C[:, :, t])
         ys.append(y_t)
     y = mx.stack(ys, axis=-1)   # (B, D, L)
 
@@ -327,13 +352,47 @@ class MambaBranch(nn.Module):
             return self._step_forward(hidden_states, gate, cache)
 
         # ============================================================
-        # Prefill path: full scan (also primes the cache when given one)
+        # Prefill path: full scan (also primes the cache when given one).
+        # If the cache has previous conv_state / ssm_state (because this
+        # is a chunked prefill — the caller already processed earlier
+        # chunks), we stitch them into this chunk so the depthwise conv
+        # and the SSM scan stay continuous with the prior history.
         # ============================================================
 
+        prior_conv_state = cache.conv_state if cache is not None else None
+        prior_ssm_state = cache.ssm_state if cache is not None else None
+
         # ---- 1. Depthwise causal conv ----
-        h = hidden_states.transpose(0, 2, 1)              # (B, T, C)
-        h = self.conv1d(h)                                # (B, T + pad, C)
-        h = h[:, :t, :]                                   # causal: drop right padding
+        # If there's a prior conv_state (chunked prefill, chunk > 1), prepend
+        # it on the time axis so the convolution kernel sees the previous K-1
+        # inputs. The conv already has padding=K-1 on the left, but that
+        # padding is zero — we need real history. So we prepend the prior
+        # state, run the conv WITHOUT extra left padding, then trim.
+        if prior_conv_state is not None:
+            # prior_conv_state is (B, C, K). Stitch it to the front of
+            # hidden_states on the time axis.
+            stitched = mx.concatenate([prior_conv_state, hidden_states], axis=-1)
+            h_in = stitched.transpose(0, 2, 1)             # (B, K+T, C)
+            # No need for extra left padding from the conv layer; we already
+            # provided the history via the stitched buffer. Re-create a conv
+            # with padding=0 and reuse the existing weights/bias.
+            conv_out_full = mx.conv_general(
+                h_in,
+                self.conv1d.weight,
+                stride=1,
+                padding=0,
+                groups=self.intermediate_size,
+            )
+            if self.conv1d.bias is not None:
+                conv_out_full = conv_out_full + self.conv1d.bias
+            # The valid causal outputs for the T new tokens are the last T
+            # outputs of the conv (the first ones correspond to the prior
+            # history we no longer need).
+            h = conv_out_full[:, -t:, :]
+        else:
+            h = hidden_states.transpose(0, 2, 1)          # (B, T, C)
+            h = self.conv1d(h)                            # (B, T + pad, C)
+            h = h[:, :t, :]                               # causal: drop right padding
         h = nn.silu(h)
         u = h.transpose(0, 2, 1)                          # (B, C, T)
 
@@ -367,19 +426,24 @@ class MambaBranch(nn.Module):
             delta_bias=delta_bias,
             delta_softplus=True,
             return_last_state=return_last_state,
+            initial_state=prior_ssm_state,  # seed with cache for chunked prefill
         )
 
         # ---- 4. Prime the cache for the next decode call, if requested ----
         if cache is not None:
-            # conv_state needs the LAST conv_kernel inputs to the conv1d.
-            # Pad on the left if the prompt was shorter than the kernel.
+            # conv_state needs the LAST K inputs to the conv1d. In chunked
+            # prefill, that "last K" includes tokens from previous chunks
+            # (which we stitched into `stitched` above). Reconstruct from
+            # the same stitched / current buffer.
             k = self.conv_kernel_size
-            if hidden_states.shape[-1] >= k:
-                conv_state = hidden_states[:, :, -k:]                       # (B, C, K)
+            if prior_conv_state is not None:
+                # `stitched` is (B, C, K + T). Last K columns are the new state.
+                cache.conv_state = stitched[:, :, -k:]
+            elif hidden_states.shape[-1] >= k:
+                cache.conv_state = hidden_states[:, :, -k:]                  # (B, C, K)
             else:
                 pad = mx.zeros((b, c, k - hidden_states.shape[-1]), dtype=hidden_states.dtype)
-                conv_state = mx.concatenate([pad, hidden_states], axis=-1)  # (B, C, K)
-            cache.conv_state = conv_state
+                cache.conv_state = mx.concatenate([pad, hidden_states], axis=-1)
             cache.ssm_state = last_state
 
         return y  # (B, intermediate_size, T)
